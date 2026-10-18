@@ -6,11 +6,11 @@ import pytest
 from click.testing import CliRunner
 from textual import events
 from textual.app import App
-from textual.widgets import RichLog, Static, TabbedContent
+from textual.widgets import OptionList, RichLog, Static, TabbedContent
 
 from aws_ssh_utils import connection
 from aws_ssh_utils.cli_utils import render_attempts
-from aws_ssh_utils.commands.app import ShellPane, SSHApp
+from aws_ssh_utils.commands.app import ContextMenu, ShellPane, SSHApp
 from aws_ssh_utils.commands.app import app as app_command
 from aws_ssh_utils.commands.healthcheck import healthcheck
 from aws_ssh_utils.connection import Attempt, Connection, Environment, Target, connect
@@ -57,6 +57,38 @@ def test_switching_shell_tabs_restores_keyboard_input(paste_after_dialog):
                     else:
                         await pilot.press('x')
                     channels[index].send.assert_called_once_with(b'x')
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ('menu_index', 'expected_ip'),
+    [pytest.param(0, '10.0.0.1', id='private'), pytest.param(1, '1.2.3.4', id='public')],
+)
+def test_ec2_right_click_menu_connects_via_chosen_ip(menu_index, expected_ip):
+    """Right click opens the menu instead of connecting; the chosen entry picks the IP."""
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    instance = {'InstanceId': 'i-123', 'PrivateIpAddress': '10.0.0.1', 'PublicIpAddress': '1.2.3.4'}
+
+    async def run():
+        with (
+            mock.patch.object(app, 'load_ec2'),
+            mock.patch.object(app, 'load_emr'),
+            mock.patch.object(app, 'open_shell') as open_shell,
+            mock.patch('aws_ssh_utils.commands.app.ec2_target', return_value=TARGET),
+        ):
+            async with app.run_test(size=(140, 40)) as pilot:
+                app.set_ec2_instances([instance])
+                await pilot.pause()
+                await pilot.click('#ec2-list', offset=(2, 1), button=3)
+                await pilot.pause()
+                assert isinstance(app.screen, ContextMenu)
+                open_shell.assert_not_called()
+
+                await pilot.click(app.screen.query_one(OptionList), offset=(2, 1 + menu_index))
+                await pilot.pause()
+                assert not isinstance(app.screen, ContextMenu)
+                assert open_shell.call_args.args[1]().ip == expected_ip
 
     asyncio.run(run())
 

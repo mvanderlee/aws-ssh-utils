@@ -1,7 +1,7 @@
 import sys
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import count
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, cast
 
@@ -13,10 +13,12 @@ from rich.console import Console
 from rich.markup import escape
 from rich.spinner import Spinner
 from rich.text import Text
-from textual import work
+from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
+from textual.geometry import Offset
+from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, OptionList, RichLog, Static, TabbedContent, TabPane, Tree
 from textual.widgets.option_list import Option
 from textual.widgets.tree import TreeNode
@@ -41,6 +43,7 @@ STATUS_ICONS: dict[Status, Text] = {
     'failed': Text('●', style='red'),
 }
 ANIMATION_INTERVAL = 1 / 12
+RIGHT_MOUSE_BUTTON = 3
 
 
 @click.command("app")
@@ -84,6 +87,51 @@ class BouncingBall(Static):
     def on_mount(self):
         spinner = Spinner('bouncingBall')
         self.set_interval(ANIMATION_INTERVAL, lambda: self.update(spinner.render(time.monotonic())))
+
+
+class EC2List(OptionList):
+    """Only the left button selects; right clicks bubble up to open a context menu."""
+
+    async def _on_click(self, event: events.Click) -> None:
+        if event.button == RIGHT_MOUSE_BUTTON:
+            event.prevent_default()
+
+
+class ContextMenu(ModalScreen[str | None]):
+    """Options at the mouse position. Dismisses with the chosen option id, or None."""
+
+    DEFAULT_CSS = """
+    ContextMenu { background: transparent; }
+    ContextMenu > OptionList {
+        position: absolute;
+        constrain: inside inside;
+        width: auto;
+        height: auto;
+        border: round $border;
+    }
+    """
+    BINDINGS: ClassVar[list[BindingType]] = [Binding('escape', 'dismiss', 'Close')]
+
+    def __init__(self, offset: Offset, options: list[Option]):
+        super().__init__()
+        self.menu_offset = offset
+        self.menu_options = options
+
+    def compose(self) -> ComposeResult:
+        yield OptionList(*self.menu_options)
+
+    def on_mount(self):
+        menu = self.query_one(OptionList)
+        menu.styles.offset = self.menu_offset
+        menu.focus()
+
+    def on_option_list_option_selected(self, event: OptionList.OptionSelected):
+        event.stop()
+        self.dismiss(event.option_id)
+
+    def on_click(self, event: events.Click):
+        if event.widget is self:
+            self.dismiss()
 
 
 class ShellPane(TabPane):
@@ -208,7 +256,7 @@ class SSHApp(TerminalApp):
                     yield Input(placeholder='Filter by name', id='ec2-filter')
                     yield BouncingBall(id='ec2-loading')
                     yield Static(id='ec2-error', classes='error')
-                    yield OptionList(id='ec2-list')
+                    yield EC2List(id='ec2-list')
                 with TabPane('EMR'):
                     yield Input(placeholder='Filter by name', id='emr-filter')
                     yield BouncingBall(id='emr-loading')
@@ -290,9 +338,34 @@ class SSHApp(TerminalApp):
             if name_filter in ec2_name(i).lower()
         )
 
+    def ec2_instance(self, instance_id: str | None) -> "EC2InstanceTypeDef":
+        return next(i for i in self.ec2_instances if i.get('InstanceId', '') == instance_id)
+
+    def open_ec2_shell(self, instance: "EC2InstanceTypeDef", public: bool = False):
+        def resolve() -> Target:
+            target = ec2_target(self.ec2, instance)
+            return replace(target, ip=instance.get('PublicIpAddress', '')) if public else target
+
+        self.open_shell(f'{ec2_name(instance)} (public)' if public else ec2_name(instance), resolve)
+
     def on_option_list_option_selected(self, event: OptionList.OptionSelected):
-        instance = next(i for i in self.ec2_instances if i.get('InstanceId', '') == event.option_id)
-        self.open_shell(ec2_name(instance), lambda: ec2_target(self.ec2, instance))
+        self.open_ec2_shell(self.ec2_instance(event.option_id))
+
+    def on_click(self, event: events.Click):
+        index = event.style.meta.get('option')
+        if event.button != RIGHT_MOUSE_BUTTON or not isinstance(event.widget, EC2List) or index is None:
+            return
+        instance = self.ec2_instance(event.widget.get_option_at_index(index).id)
+        options = [
+            Option('Connect via private IP', id='private'),
+            Option('Connect via public IP', id='public', disabled=not instance.get('PublicIpAddress')),
+        ]
+
+        def on_choice(choice: str | None):
+            if choice:
+                self.open_ec2_shell(instance, public=choice == 'public')
+
+        self.push_screen(ContextMenu(event.screen_offset, options), on_choice)
 
     # endregion - EC2
 
