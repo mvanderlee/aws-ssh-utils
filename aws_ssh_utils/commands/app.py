@@ -121,7 +121,8 @@ class ContextMenu(ModalScreen[str | None]):
         constrain: inside inside;
         width: auto;
         height: auto;
-        border: round $border;
+        padding: 0;
+        &, &:focus { border: round $border; }
     }
     """
     BINDINGS: ClassVar[list[BindingType]] = [Binding('escape', 'dismiss', 'Close')]
