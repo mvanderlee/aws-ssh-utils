@@ -12,6 +12,7 @@ from loguru import logger
 from rich.console import Console
 from rich.markup import escape
 from rich.spinner import Spinner
+from rich.table import Table
 from rich.text import Text
 from textual import events, work
 from textual.app import ComposeResult
@@ -44,6 +45,7 @@ STATUS_ICONS: dict[Status, Text] = {
 }
 ANIMATION_INTERVAL = 1 / 12
 RIGHT_MOUSE_BUTTON = 3
+PUBLIC_IP_ICON = '\U000f01e7'  # nf-md-earth
 
 
 @click.command("app")
@@ -68,6 +70,18 @@ def app(profile: str | None = None, region: str | None = None, scrollback: int |
 
 def muted_label(name: str, instance_id: str) -> Text:
     return Text.assemble(name, (f" - {instance_id}", 'dim'))
+
+
+def ec2_label(instance: "EC2InstanceTypeDef") -> Table:
+    """Name and id, with a right-aligned globe when the instance has a public IP."""
+    grid = Table.grid(expand=True)
+    grid.add_column(ratio=1)
+    grid.add_column(justify='right')
+    grid.add_row(
+        muted_label(ec2_name(instance), instance.get('InstanceId', '')),
+        PUBLIC_IP_ICON if instance.get('PublicIpAddress') else '',
+    )
+    return grid
 
 
 @dataclass(frozen=True)
@@ -333,9 +347,7 @@ class SSHApp(TerminalApp):
         option_list = self.query_one('#ec2-list', OptionList)
         option_list.clear_options()
         option_list.add_options(
-            Option(muted_label(ec2_name(i), i.get('InstanceId', '')), id=i.get('InstanceId', ''))
-            for i in self.ec2_instances
-            if name_filter in ec2_name(i).lower()
+            Option(ec2_label(i), id=i.get('InstanceId', '')) for i in self.ec2_instances if name_filter in ec2_name(i).lower()
         )
 
     def ec2_instance(self, instance_id: str | None) -> "EC2InstanceTypeDef":
