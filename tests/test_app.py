@@ -4,6 +4,7 @@ from unittest import mock
 
 import pytest
 from click.testing import CliRunner
+from rich.console import Console
 from textual import events
 from textual.app import App
 from textual.widgets import OptionList, RichLog, Static, TabbedContent
@@ -89,6 +90,55 @@ def test_ec2_right_click_menu_connects_via_chosen_ip(menu_index, expected_ip):
                 await pilot.pause()
                 assert not isinstance(app.screen, ContextMenu)
                 assert open_shell.call_args.args[1]().ip == expected_ip
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    ('vpc_names', 'public_ip', 'expected'),
+    [
+        pytest.param(
+            {'vpc-1': 'main'},
+            '1.2.3.4',
+            ['web', '\uf4bc    t3.micro', 'VPC: main', '\uf456    10.0.0.1', '\U000f01e7    1.2.3.4'],
+            id='all-fields',
+        ),
+        pytest.param(
+            {},
+            None,
+            ['web', '\uf4bc    t3.micro', 'VPC: vpc-1', '\uf456    10.0.0.1'],
+            id='no-public-ip-or-vpc-name',
+        ),
+    ],
+)
+def test_ec2_details_show_highlighted_instance(vpc_names, public_ip, expected):
+    """Details follow the highlight and clear when the list is filtered."""
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    instance = {
+        'InstanceId': 'i-1',
+        'Tags': [{'Key': 'Name', 'Value': 'web'}],
+        'InstanceType': 't3.micro',
+        'VpcId': 'vpc-1',
+        'PrivateIpAddress': '10.0.0.1',
+    }
+    if public_ip:
+        instance['PublicIpAddress'] = public_ip
+
+    async def run():
+        with mock.patch.object(app, 'load_ec2'), mock.patch.object(app, 'load_emr'):
+            async with app.run_test(size=(140, 40)) as pilot:
+                app.set_ec2_instances([instance], vpc_names)
+                details = app.query_one('#ec2-details', Static)
+                app.query_one('#ec2-list', OptionList).highlighted = 0
+                await pilot.pause()
+                console = Console(width=40, color_system=None)
+                with console.capture() as capture:
+                    console.print(details.content)
+                assert [line.rstrip() for line in capture.get().splitlines()] == expected
+
+                app.filter_ec2()
+                await pilot.pause()
+                assert str(details.content) == ''
 
     asyncio.run(run())
 

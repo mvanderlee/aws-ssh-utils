@@ -17,6 +17,15 @@ def get_running_ec2_instances(ec2: "EC2Client") -> list["InstanceTypeDef"]:
     return [i for page in pages for r in page['Reservations'] for i in r.get('Instances', [])]
 
 
+def get_vpc_names(ec2: "EC2Client", vpc_ids: list[str]) -> dict[str, str]:
+    """VPC id to its Name tag, or the id when there is none."""
+    vpcs = ec2.describe_vpcs(VpcIds=vpc_ids).get('Vpcs', []) if vpc_ids else []
+    return {
+        v.get('VpcId', ''): next((t.get('Value', '') for t in v.get('Tags', []) if t.get('Key') == 'Name'), v.get('VpcId', ''))
+        for v in vpcs
+    }
+
+
 def ec2_name(instance: "InstanceTypeDef") -> str:
     """The Name tag, or the instance id when there is none."""
     return next((t.get('Value', '') for t in instance.get('Tags', []) if t.get('Key') == 'Name'), instance.get('InstanceId', ''))

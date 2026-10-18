@@ -9,7 +9,7 @@ import boto3
 import click
 from botocore.exceptions import BotoCoreError, ClientError
 from loguru import logger
-from rich.console import Console
+from rich.console import Console, Group
 from rich.markup import escape
 from rich.spinner import Spinner
 from rich.table import Table
@@ -26,7 +26,7 @@ from textual.widgets.tree import TreeNode
 
 from aws_ssh_utils.cli_utils import detect_environment, detect_scrollback, render_attempts, scrollback_option
 from aws_ssh_utils.connection import Attempt, Environment, Target, connect, open_shell_channel
-from aws_ssh_utils.ec2_utils import ec2_name, ec2_target, get_running_ec2_instances
+from aws_ssh_utils.ec2_utils import ec2_name, ec2_target, get_running_ec2_instances, get_vpc_names
 from aws_ssh_utils.emr_utils import emr_target, get_emr_clusters, get_emr_instances, group_role, group_sort_key
 from aws_ssh_utils.logging_utils import terminal_logging
 from aws_ssh_utils.terminal import ShellStatus, Terminal, TerminalApp
@@ -46,6 +46,8 @@ STATUS_ICONS: dict[Status, Text] = {
 ANIMATION_INTERVAL = 1 / 12
 RIGHT_MOUSE_BUTTON = 3
 PUBLIC_IP_ICON = '\U000f01e7'  # nf-md-earth
+PRIVATE_IP_ICON = ''  # nf-oct-lock
+INSTANCE_TYPE_ICON = ''  # nf-oct-cpu
 
 
 @click.command("app")
@@ -238,7 +240,8 @@ class SSHApp(TerminalApp):
     Footer { background: $surface; }
     TabbedContent, TabbedContent > ContentSwitcher, TabPane { height: 1fr; }
     #ec2-list, #emr-tree { height: 1fr; }
-    #emr-tree {
+    #ec2-details { height: auto; }
+    #emr-tree, #ec2-details {
         border: tall $border-blurred;
         padding: 0 1;
         background: $surface;
@@ -259,6 +262,7 @@ class SSHApp(TerminalApp):
         self.env = env
         self.scrollback = scrollback
         self.ec2_instances: list[EC2InstanceTypeDef] = []
+        self.vpc_names: dict[str, str] = {}
         self.clusters: list[Cluster] = []
         self.cluster_instances: dict[str, dict[str, list[EMRInstanceTypeDef]]] = {}
         self.emr_loading = 0
@@ -272,6 +276,7 @@ class SSHApp(TerminalApp):
                     yield BouncingBall(id='ec2-loading')
                     yield Static(id='ec2-error', classes='error')
                     yield EC2List(id='ec2-list')
+                    yield Static(id='ec2-details')
                 with TabPane('EMR'):
                     yield Input(placeholder='Filter by name', id='emr-filter')
                     yield BouncingBall(id='emr-loading')
@@ -336,10 +341,16 @@ class SSHApp(TerminalApp):
         except (BotoCoreError, ClientError) as e:
             self.call_from_thread(self.show_error, 'ec2', e)
             return
-        self.call_from_thread(self.set_ec2_instances, sorted(instances, key=lambda i: ec2_name(i).lower()))
+        try:
+            vpc_names = get_vpc_names(self.ec2, sorted({vpc_id for i in instances if (vpc_id := i.get('VpcId'))}))
+        except (BotoCoreError, ClientError) as e:
+            logger.warning('Could not load VPC names: {!r}', e)
+            vpc_names = {}
+        self.call_from_thread(self.set_ec2_instances, sorted(instances, key=lambda i: ec2_name(i).lower()), vpc_names)
 
-    def set_ec2_instances(self, instances: list["EC2InstanceTypeDef"]):
+    def set_ec2_instances(self, instances: list["EC2InstanceTypeDef"], vpc_names: dict[str, str] | None = None):
         self.ec2_instances = instances
+        self.vpc_names = vpc_names or {}
         self.query_one('#ec2-loading').display = False
         self.filter_ec2()
 
@@ -347,6 +358,7 @@ class SSHApp(TerminalApp):
         name_filter = self.query_one('#ec2-filter', Input).value.lower()
         option_list = self.query_one('#ec2-list', OptionList)
         option_list.clear_options()
+        self.query_one('#ec2-details', Static).update('')
         option_list.add_options(
             Option(ec2_label(i), id=i.get('InstanceId', '')) for i in self.ec2_instances if name_filter in ec2_name(i).lower()
         )
@@ -363,6 +375,22 @@ class SSHApp(TerminalApp):
 
     def on_option_list_option_selected(self, event: OptionList.OptionSelected):
         self.open_ec2_shell(self.ec2_instance(event.option_id))
+
+    def on_option_list_option_highlighted(self, event: OptionList.OptionHighlighted):
+        if not isinstance(event.option_list, EC2List):
+            return
+        instance = self.ec2_instance(event.option_id)
+        vpc_id = instance.get('VpcId', '')
+        fields = Table.grid(padding=(0, 1))
+        for label, value in (
+            (INSTANCE_TYPE_ICON, instance.get('InstanceType', '')),
+            ('VPC:', self.vpc_names.get(vpc_id, vpc_id)),
+            (PRIVATE_IP_ICON, instance.get('PrivateIpAddress', '')),
+            (PUBLIC_IP_ICON, instance.get('PublicIpAddress', '')),
+        ):
+            if value:
+                fields.add_row(label, value)
+        self.query_one('#ec2-details', Static).update(Group(Text(ec2_name(instance), style='bold'), fields))
 
     def on_click(self, event: events.Click):
         index = event.style.meta.get('option')
