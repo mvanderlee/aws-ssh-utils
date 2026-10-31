@@ -251,6 +251,7 @@ class SSHApp(TerminalApp):
     """
     BINDINGS: ClassVar[list[BindingType]] = [
         Binding('ctrl+q', 'quit', 'Quit', priority=True),
+        Binding('f5', 'refresh_instances', 'Refresh', priority=True),
         Binding('f12', 'toggle_sidebar', 'Toggle sidebar', priority=True),
         Binding('ctrl+w', 'close_tab', 'Close tab'),
     ]
@@ -319,6 +320,18 @@ class SSHApp(TerminalApp):
         shells = self.query_one('#shells', TabbedContent)
         if shells.active:
             shells.remove_pane(shells.active)
+
+    def action_refresh_instances(self):
+        # Let in-flight list requests finish before invalidating their results.
+        if any(worker.node is self and not worker.is_finished for worker in self.workers):
+            return
+        for prefix in ('ec2', 'emr'):
+            self.query_one(f'#{prefix}-error').display = False
+            self.query_one(f'#{prefix}-loading').display = True
+        self.cluster_instances.clear()
+        self.filter_emr()
+        self.load_ec2()
+        self.load_emr()
 
     def on_tabbed_content_tab_activated(self, event: TabbedContent.TabActivated):
         if event.tabbed_content.id != 'shells' or event.pane.id != event.tabbed_content.active:
