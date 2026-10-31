@@ -44,6 +44,8 @@ class Target:
     key_file: str | None = None
     """Explicit key file, used instead of looking up `key_name` in ~/.ssh."""
     opkssh_provider: str | None = None
+    ssh_only: bool = False
+    """Connect directly with this user, IP and key, bypassing automatic connection strategies."""
 
 
 @dataclass(frozen=True)
@@ -94,6 +96,7 @@ def connect(
 
     `on_progress` gets a snapshot of all attempts whenever one changes state.
     Unknown host keys are trusted, unless `confirm_host_key` declines them.
+    With `target.ssh_only`, only the supplied SSH settings are tried.
     """
     open_ssh_ = partial(open_ssh, confirm_host_key=confirm_host_key)
     attempts: list[Attempt] = []
@@ -115,6 +118,17 @@ def connect(
         attempts[i] = replace(attempt, state='connected')
         on_progress(list(attempts))
         return Connection(client, attempt.via)
+
+    if target.ssh_only:
+        keys = [target.key_file] if target.key_file else []
+        attempts.append(
+            Attempt(
+                Path(target.key_file).stem if target.key_file else 'default key',
+                ssh_command(target.user, target.ip, keys, identities_only=bool(keys)),
+                lambda: open_ssh_(target.ip, target.user, keys, use_defaults=not keys),
+            ),
+        )
+        return try_attempt(0)
 
     config = find_ssh_config(target)
     if config is not None:
@@ -369,6 +383,22 @@ def proxy_socket(command: str | list[str], on_stderr: OnOutput) -> socket.socket
 
 
 # region - keys
+def list_ssh_key_files() -> list[str]:
+    """Find OpenSSH/PEM private keys in ~/.ssh, including nested directories."""
+    keys = []
+    for dirpath, _, filenames in os.walk(SSH_DIR):
+        for name in filenames:
+            path = Path(dirpath) / name
+            try:
+                with path.open('rb') as key:
+                    header = key.readline(128).strip()
+            except OSError:
+                continue
+            if header.startswith(b'-----BEGIN ') and header.endswith(b'PRIVATE KEY-----'):
+                keys.append(str(path))
+    return sorted(keys, key=str.casefold)
+
+
 def find_ssh_key_file(key_name: str | None) -> str | None:
     """Recursively search ~/.ssh for a file named `key_name`, with or without extension."""
     if not key_name:

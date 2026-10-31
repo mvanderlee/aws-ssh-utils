@@ -25,6 +25,7 @@ from textual.widgets.option_list import Option
 from textual.widgets.tree import TreeNode
 
 from aws_ssh_utils.cli_utils import detect_environment, detect_scrollback, render_attempts, scrollback_option
+from aws_ssh_utils.commands.custom_connection import CustomConnection
 from aws_ssh_utils.connection import Attempt, Environment, Target, connect, open_shell_channel
 from aws_ssh_utils.ec2_utils import ec2_name, ec2_target, get_running_ec2_instances, get_vpc_names
 from aws_ssh_utils.emr_utils import emr_target, get_emr_clusters, get_emr_instances, group_role, group_sort_key
@@ -413,10 +414,17 @@ class SSHApp(TerminalApp):
         options = [
             Option('Connect via private IP', id='private'),
             Option('Connect via public IP', id='public', disabled=not instance.get('PublicIpAddress')),
+            Option('Custom…', id='custom'),
         ]
 
+        def on_custom(target: Target | None):
+            if target is not None:
+                self.open_shell(f'{target.user}@{ec2_name(instance)}', lambda: target)
+
         def on_choice(choice: str | None):
-            if choice:
+            if choice == 'custom':
+                self.push_screen(CustomConnection(self.ec2, instance), on_custom)
+            elif choice:
                 self.open_ec2_shell(instance, public=choice == 'public')
 
         self.push_screen(ContextMenu(event.screen_offset, options), on_choice)
