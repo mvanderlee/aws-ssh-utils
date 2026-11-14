@@ -48,8 +48,13 @@ Options:
 ```
 
 Scroll back with the mouse wheel or `shift+PgUp`/`shift+PgDn`; typing jumps back to the prompt.
-`F12` shows/hides the sidebar, `ctrl+w` closes a failed tab, `ctrl+q` quits. Every other key goes to the focused shell.
+`F5` refreshes the EC2 and EMR lists, `F12` shows/hides the sidebar, `ctrl+w` closes a failed tab, `ctrl+q` quits.
+Every other key goes to the focused shell.
 Logs are viewable with `textual console`.
+
+Right-click an EC2 instance and choose **Custom…** to select an SSH key, private or public IP, and username.
+The form selects the instance's matching private key from `~/.ssh` and detects the username from its AMI.
+**Connect** opens a shell using those settings directly over SSH.
 
 To keep diagnostics and crash tracebacks in a file, use the global `--log-file` option:
 
