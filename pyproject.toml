@@ -66,6 +66,15 @@ Homepage = "https://github.com/mvanderlee/aws-ssh-utils"
 aws_ssh = "aws_ssh_utils.ssh:cli"
 aws-ssh-utils = "aws_ssh_utils.ssh:cli"
 
+[tool.uv]
+# Minimum patched versions for transitive dependencies.
+constraint-dependencies = [
+    "certifi>=2026.10.18",
+    "filelock>=4.2.1",
+    "uv>=0.13.4",
+    "virtualenv>=21.14.10",
+]
+
 [tool.hatch.build]
 include = [
   "aws_ssh_utils",
