@@ -26,8 +26,9 @@ from textual.widgets.tree import TreeNode
 
 from aws_ssh_utils.cli_utils import detect_environment, detect_scrollback, render_attempts, scrollback_option
 from aws_ssh_utils.commands.custom_connection import CustomConnection
+from aws_ssh_utils.config import ConfigError, ConnectionStore
 from aws_ssh_utils.connection import Attempt, Environment, Target, connect, open_shell_channel
-from aws_ssh_utils.ec2_utils import ec2_name, ec2_target, get_running_ec2_instances, get_vpc_names
+from aws_ssh_utils.ec2_utils import ec2_name, ec2_name_tag, ec2_target, get_running_ec2_instances, get_vpc_names
 from aws_ssh_utils.emr_utils import emr_target, get_emr_clusters, get_emr_instances, group_role, group_sort_key
 from aws_ssh_utils.logging_utils import terminal_logging
 from aws_ssh_utils.terminal import ShellStatus, Terminal, TerminalApp
@@ -59,7 +60,7 @@ def app(profile: str | None = None, region: str | None = None, scrollback: int |
     """Browse EC2 instances and EMR clusters, and open SSM or SSH shells in tabs."""
     try:
         session = boto3.Session(profile_name=profile, region_name=region)
-        session.client('sts').get_caller_identity()
+        identity = session.client('sts').get_caller_identity()
     except (BotoCoreError, ClientError) as e:
         logger.bind(file_only=True).opt(exception=e).error('AWS authentication failed')
         Console().print(f"[red]✗[/] {escape(str(e))}")
@@ -68,7 +69,8 @@ def app(profile: str | None = None, region: str | None = None, scrollback: int |
     env = detect_environment(profile, session.region_name)
     scrollback = detect_scrollback() if scrollback is None else scrollback
     with terminal_logging():
-        SSHApp(session.client('ec2'), session.client('emr'), env, scrollback).run()
+        config = ConnectionStore(account=identity['Account'], region=session.region_name or '')
+        SSHApp(session.client('ec2'), session.client('emr'), env, scrollback, config=config).run()
 
 
 def muted_label(name: str, instance_id: str) -> Text:
@@ -260,12 +262,21 @@ class SSHApp(TerminalApp):
         Binding('ctrl+w', 'close_tab', 'Close tab'),
     ]
 
-    def __init__(self, ec2: "EC2Client", emr: "EMRClient", env: Environment, scrollback: int):
+    def __init__(
+        self,
+        ec2: "EC2Client",
+        emr: "EMRClient",
+        env: Environment,
+        scrollback: int,
+        *,
+        config: ConnectionStore | None = None,
+    ):
         super().__init__()
         self.ec2 = ec2
         self.emr = emr
         self.env = env
         self.scrollback = scrollback
+        self.config = config if config is not None else ConnectionStore(region=env.region or '')
         self.ec2_instances: list[EC2InstanceTypeDef] = []
         self.vpc_names: dict[str, str] = {}
         self.clusters: list[Cluster] = []
@@ -383,7 +394,21 @@ class SSHApp(TerminalApp):
     def ec2_instance(self, instance_id: str | None) -> "EC2InstanceTypeDef":
         return next(i for i in self.ec2_instances if i.get('InstanceId', '') == instance_id)
 
-    def open_ec2_shell(self, instance: "EC2InstanceTypeDef", public: bool = False):
+    def open_ec2_shell(self, instance: "EC2InstanceTypeDef", public: bool | None = None):
+        if public is None:
+            try:
+                saved = self.config.get(instance.get('InstanceId', ''), ec2_name_tag(instance))
+            except ConfigError as exc:
+                self.notify(str(exc), title='Could not load saved connection', severity='error')
+                return
+            if saved is not None:
+                suffix = ' (tunnel)' if saved.tunnel else ''
+                self.open_shell(
+                    f'{saved.user}@{ec2_name(instance)}{suffix}',
+                    lambda: saved.resolve(self.ec2_instances, instance.get('InstanceId', '')),
+                )
+                return
+
         def resolve() -> Target:
             target = ec2_target(self.ec2, instance)
             return replace(target, ip=instance.get('PublicIpAddress', '')) if public else target
@@ -427,7 +452,7 @@ class SSHApp(TerminalApp):
 
         def on_choice(choice: str | None):
             if choice == 'custom':
-                self.push_screen(CustomConnection(self.ec2, instance, self.ec2_instances), on_custom)
+                self.push_screen(CustomConnection(self.ec2, instance, self.ec2_instances, config=self.config), on_custom)
             elif choice:
                 self.open_ec2_shell(instance, public=choice == 'public')
 
@@ -503,7 +528,20 @@ class SSHApp(TerminalApp):
     def on_tree_node_selected(self, event: Tree.NodeSelected[Any]):
         selected = event.node.data
         if isinstance(selected, EMRNode):
+            instance_id = selected.instance.get('Ec2InstanceId', '')
+            instance = next((i for i in self.ec2_instances if i.get('InstanceId') == instance_id), None)
+            try:
+                saved = self.config.get(instance_id, ec2_name_tag(instance) if instance is not None else None)
+            except ConfigError as exc:
+                self.notify(str(exc), title='Could not load saved connection', severity='error')
+                return
             title = f"{group_role(selected.group_name)} {selected.instance.get('PrivateIpAddress', '')}"
+            if saved is not None:
+                self.open_shell(
+                    title + (' (tunnel)' if saved.tunnel else ''),
+                    lambda: saved.resolve(self.ec2_instances, instance_id),
+                )
+                return
             self.open_shell(
                 title,
                 lambda: emr_target(

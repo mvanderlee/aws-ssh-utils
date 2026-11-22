@@ -11,15 +11,78 @@ from textual.widgets import OptionList, RichLog, Static, TabbedContent
 
 from aws_ssh_utils import connection
 from aws_ssh_utils.cli_utils import render_attempts
-from aws_ssh_utils.commands.app import ContextMenu, ShellPane, SSHApp
+from aws_ssh_utils.commands.app import ContextMenu, EMRNode, ShellPane, SSHApp
 from aws_ssh_utils.commands.app import app as app_command
 from aws_ssh_utils.commands.healthcheck import healthcheck
+from aws_ssh_utils.config import ConnectionSettings, ConnectionStore
 from aws_ssh_utils.connection import Attempt, Connection, Environment, Target, connect
 from aws_ssh_utils.emr_utils import group_role, group_sort_key
 from aws_ssh_utils.ssh import cli
 from aws_ssh_utils.terminal import ShellStatus, Terminal, key_to_input, pyte_color
 
 TARGET = Target(instance_id='i-123', ip='10.0.0.1', user='ec2-user', key_name='my-key', opkssh_provider='issuer,client')
+
+
+@pytest.mark.parametrize(
+    ('profile', 'account', 'region', 'expected_user'),
+    [
+        ('production', '123', 'eu-west-1', 'prod-user'),
+        ('production-alias', '123', 'eu-west-1', 'prod-user'),
+        ('production-west2', '123', 'eu-west-2', 'west2-user'),
+        ('development', '456', 'eu-west-1', 'dev-user'),
+    ],
+)
+def test_selected_profile_uses_resolved_account_and_region(profile, account, region, expected_user):
+    for saved_account, saved_region, user in [
+        ('123', 'eu-west-1', 'prod-user'),
+        ('123', 'eu-west-2', 'west2-user'),
+        ('456', 'eu-west-1', 'dev-user'),
+    ]:
+        ConnectionStore(account=saved_account, region=saved_region).save(ConnectionSettings(None, user, name='web'))
+    session = mock.Mock(region_name=region)
+    session.client.return_value.get_caller_identity.return_value = {'Account': account}
+    with (
+        mock.patch('aws_ssh_utils.commands.app.boto3.Session', return_value=session) as session_factory,
+        mock.patch('aws_ssh_utils.commands.app.detect_environment', return_value=Environment(False, False)),
+        mock.patch('aws_ssh_utils.commands.app.terminal_logging'),
+        mock.patch('aws_ssh_utils.commands.app.SSHApp') as app_class,
+    ):
+        app_command.callback(profile=profile, region=None, scrollback=100)
+    session_factory.assert_called_once_with(profile_name=profile, region_name=None)
+    store = app_class.call_args.kwargs['config']
+    assert store.account == account
+    assert store.region == region
+    assert store.get('i-test', 'web').user == expected_user
+    app_class.return_value.run.assert_called_once()
+
+
+@pytest.mark.parametrize('by_name', [False, True])
+@pytest.mark.parametrize('sidebar', ['ec2', 'emr'])
+def test_sidebar_uses_saved_connection_for_selected_instance(by_name, sidebar):
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    saved = ConnectionSettings(None if by_name else 'i-123', 'admin', 'public', name='web' if by_name else None)
+    app.config.save(saved)
+    app.ec2_instances = [
+        {'InstanceId': 'i-123', 'PublicIpAddress': '1.2.3.4', 'Tags': [{'Key': 'Name', 'Value': 'web'}]},
+        {'InstanceId': 'i-456', 'PublicIpAddress': '5.6.7.8', 'Tags': [{'Key': 'Name', 'Value': 'web'}]},
+    ]
+    event = mock.Mock()
+    event.node.data = EMRNode('j-cluster', 'Core', {'Ec2InstanceId': 'i-123', 'PrivateIpAddress': '10.0.0.1'})
+    with mock.patch.object(app, 'open_shell') as open_shell:
+        if sidebar == 'emr':
+            app.on_tree_node_selected(event)
+        else:
+            app.open_ec2_shell(app.ec2_instances[0])
+    assert open_shell.call_args.args[1]() == saved.resolve(app.ec2_instances, 'i-123')
+
+
+def test_invalid_config_reports_error_without_starting_automatic_connection():
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    app.config.path.write_text('[invalid', encoding='utf-8')
+    with mock.patch.object(app, 'notify') as notify, mock.patch.object(app, 'open_shell') as open_shell:
+        app.open_ec2_shell({'InstanceId': 'i-123', 'PrivateIpAddress': '10.0.0.1'})
+    open_shell.assert_not_called()
+    assert notify.call_args.kwargs['severity'] == 'error'
 
 
 @pytest.mark.parametrize('paste_after_dialog', [False, True])

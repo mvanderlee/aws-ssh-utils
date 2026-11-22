@@ -28,7 +28,15 @@ def get_vpc_names(ec2: "EC2Client", vpc_ids: list[str]) -> dict[str, str]:
 
 def ec2_name(instance: "InstanceTypeDef") -> str:
     """The Name tag, or the instance id when there is none."""
-    return next((t.get('Value', '') for t in instance.get('Tags', []) if t.get('Key') == 'Name'), instance.get('InstanceId', ''))
+    return ec2_name_tag(instance) or instance.get('InstanceId', '')
+
+
+def ec2_name_tag(instance: "InstanceTypeDef") -> str | None:
+    """The actual Name tag, without falling back to a temporary instance ID."""
+    return next(
+        (value for t in instance.get('Tags', []) if t.get('Key') == 'Name' and (value := t.get('Value', '')).strip()),
+        None,
+    )
 
 
 def guess_ec2_user(ec2: "EC2Client", instance: "InstanceTypeDef") -> str:

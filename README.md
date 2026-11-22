@@ -54,12 +54,81 @@ Logs are viewable with `textual console`.
 
 Right-click an EC2 instance and choose **Custom…** to select an SSH key, private or public IP, and username.
 The form selects the instance's matching private key from `~/.ssh` and detects the username from its AMI.
+Saved settings appear without waiting for key discovery. A small **Loading config** spinner appears if background loading
+takes longer than a moment; discovering additional keys preserves any edits you have already made.
 **Connect** opens a shell using those settings directly over SSH.
+**Connect & Save** opens a second dialog with **Save by instance ID** and **Save by name** buttons.
+Choose one to save the settings before opening the shell, or press Escape to return to the form without saving or connecting.
+Reopening **Custom…** preloads the saved settings,
+and selecting that host in the sidebar automatically uses them. **Connect** alone uses any edits for that connection
+without changing the saved settings. The explicit **Connect via private IP** and **Connect via public IP** menu entries
+continue to use automatic connection strategies for the chosen address.
 To reach an instance through a bastion, select it in the optional **Tunnel** dropdown; open the dropdown and type
 to search by name, instance ID, or IP address. Set the bastion's own SSH key, address, and username in the fields
 that appear. Its public IP is selected by default, falling back to its private IP. The target keeps its selected
 address (usually the private IP). Both hosts authenticate independently using local keys or your SSH agent.
 The tab is marked **(tunnel)** and the connection status names the bastion. Closing the shell also closes the tunnel.
+
+Saved connections include the SSH username, key-file path (or default keys/agent), public/private address choice,
+and optional tunnel settings. They are scoped to the AWS account and region, so profiles accessing the
+same account and region share these preferences. The YAML groups connections by account, then region;
+only the group matching the selected profile's resolved AWS account and region is used.
+
+- **Save by instance ID** applies only to that instance.
+- **Save by name** applies to the exact, case-sensitive EC2 `Name` tag, including replacement instances with the same name.
+  All instances sharing that name reuse the settings; clicking a host still connects to the specific host you selected.
+  This option is disabled if the instance has no nonempty `Name` tag.
+
+Instance-ID settings take precedence over name settings. Saving by name updates the existing name entry and removes
+any ID override for the current instance; other instances' overrides remain intact. Tunnel hosts are still saved by instance ID.
+Addresses come from the current instance list rather than a saved IP;
+refresh with `F5` to pick up changes. An unavailable saved address or tunnel produces an error instead of silently
+connecting another way. Reopen **Custom…** to change the settings, including selecting **No tunnel** to remove a saved tunnel.
+
+Configuration is created on the first successful save, in a UTF-8 YAML file:
+
+| Platform | Location |
+| --- | --- |
+| Linux (Ubuntu, RHEL, CentOS) | `$XDG_CONFIG_HOME/aws-ssh/config.yaml`, defaulting to `~/.config/aws-ssh/config.yaml` |
+| macOS | `~/Library/Application Support/aws-ssh/config.yaml` |
+| Windows | `%APPDATA%\aws-ssh\config.yaml` |
+
+For example:
+
+```yaml
+version: 1
+# Account ID -> region -> saved connections.
+accounts:
+  "123456789012":
+    eu-west-1:
+      - name: production-web
+        user: ubuntu
+        address: private
+        key_file: /home/me/.ssh/example.pem
+        tunnel:
+          instance_id: i-0fedcba9876543210
+          user: ec2-user
+          address: public
+      - instance_id: i-0123456789abcdef0
+        user: admin
+        address: public
+    eu-west-2:
+      - name: production-web
+        user: ec2-user
+        address: private
+  "987654321098":
+    eu-west-1:
+      - name: development-web
+        user: ubuntu
+        address: public
+```
+
+Omit `key_file` to use default keys/SSH agent. Only paths to keys are stored, never their contents.
+Each entry uses either `instance_id` or `name`. Keep AWS account IDs quoted so YAML treats them as strings.
+To restore automatic connections for a host, remove its matching ID entry and any matching name entry from the
+list under its account and region.
+Saving preserves unrelated YAML configuration and comments. A failed save leaves the form open without connecting;
+an invalid configuration file is reported and is not overwritten.
 
 To keep diagnostics and crash tracebacks in a file, use the global `--log-file` option:
 
