@@ -143,7 +143,8 @@ def test_ec2_details_show_highlighted_instance(vpc_names, public_ip, expected):
     asyncio.run(run())
 
 
-def test_shell_attach_stops_animation_and_updates_label_without_attempts():
+@pytest.mark.parametrize('via', ['SSH', 'tunnel through bastion'])
+def test_shell_attach_stops_animation_and_updates_label_without_attempts(via):
     pane = ShellPane('Test shell', lambda: TARGET, Environment(False, False), 0, id='shell-test')
     terminal = Terminal(mock.Mock(), mock.Mock())
 
@@ -167,15 +168,37 @@ def test_shell_attach_stops_animation_and_updates_label_without_attempts():
                         return original_remove(log)
 
                     with mock.patch.object(RichLog, 'remove', remove_log):
-                        await pane.attach('SSH', terminal)
+                        await pane.attach(via, terminal)
 
                 assert pane.status == 'connected'
                 assert not pane.query('.attempts')
                 assert not pane.query(RichLog)
                 assert pane.query_one(Terminal) is terminal
-                assert pane.query_one(ShellStatus).via == 'SSH'
+                assert pane.query_one(ShellStatus).via == via
+                assert str(pane.query_one('.via', Static).content).startswith(f'Connected via {via} at ')
                 pane.update_label()
                 assert pane.query_ancestor(TabbedContent).get_tab(pane).label.plain == '● Test shell'
+
+    asyncio.run(run())
+
+
+def test_shell_open_failure_closes_connection():
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    client = mock.Mock()
+
+    async def run():
+        with (
+            mock.patch.object(app, 'load_ec2'),
+            mock.patch.object(app, 'load_emr'),
+            mock.patch('aws_ssh_utils.commands.app.connect', return_value=Connection(client, 'tunnel through bastion')),
+            mock.patch('aws_ssh_utils.commands.app.open_shell_channel', side_effect=OSError('shell denied')),
+        ):
+            async with app.run_test() as pilot:
+                app.open_shell('Test (tunnel)', lambda: TARGET)
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                assert app.query_one(ShellPane).status == 'failed'
+                client.close.assert_called_once()
 
     asyncio.run(run())
 

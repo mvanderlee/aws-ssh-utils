@@ -46,6 +46,8 @@ class Target:
     opkssh_provider: str | None = None
     ssh_only: bool = False
     """Connect directly with this user, IP and key, bypassing automatic connection strategies."""
+    tunnel: 'Target | None' = None
+    """Bastion to authenticate to before opening SSH to this target."""
 
 
 @dataclass(frozen=True)
@@ -97,6 +99,7 @@ def connect(
     `on_progress` gets a snapshot of all attempts whenever one changes state.
     Unknown host keys are trusted, unless `confirm_host_key` declines them.
     With `target.ssh_only`, only the supplied SSH settings are tried.
+    With `target.tunnel`, SSH is opened through that bastion using each host's supplied settings.
     """
     open_ssh_ = partial(open_ssh, confirm_host_key=confirm_host_key)
     attempts: list[Attempt] = []
@@ -118,6 +121,23 @@ def connect(
         attempts[i] = replace(attempt, state='connected')
         on_progress(list(attempts))
         return Connection(client, attempt.via)
+
+    if target.tunnel is not None:
+        bastion = target.tunnel
+        keys = [target.key_file] if target.key_file else []
+        proxy = ['ssh']
+        if bastion.key_file:
+            proxy += ['-o', 'IdentitiesOnly=yes', '-i', bastion.key_file]
+        proxy += ['-W', '%h:%p', f'{bastion.user}@{bastion.ip}']
+        host = bastion.aliases[0] if bastion.aliases else bastion.instance_id or bastion.ip
+        attempts.append(
+            Attempt(
+                f'tunnel through {host}',
+                ssh_command(target.user, target.ip, keys, identities_only=bool(keys), proxy=proxy),
+                lambda: open_tunnel(target, bastion, confirm_host_key),
+            ),
+        )
+        return try_attempt(0)
 
     if target.ssh_only:
         keys = [target.key_file] if target.key_file else []
@@ -187,25 +207,77 @@ def connect(
     return None
 
 
+class TunnelClient(paramiko.SSHClient):
+    """An SSH client that owns the bastion connection carrying its transport."""
+
+    def __init__(self, bastion: paramiko.SSHClient):
+        super().__init__()
+        self.bastion = bastion
+
+    @override
+    def close(self):
+        try:
+            super().close()
+        finally:
+            self.bastion.close()
+
+
+def open_tunnel(target: Target, bastion: Target, confirm_host_key: ConfirmHostKey | None = None) -> paramiko.SSHClient:
+    """Authenticate each hop independently; no keys or agent are forwarded to the bastion."""
+    upstream = open_ssh(
+        bastion.ip,
+        bastion.user,
+        [bastion.key_file] if bastion.key_file else [],
+        use_defaults=not bastion.key_file,
+        confirm_host_key=confirm_host_key,
+    )
+    channel = None
+    try:
+        transport = upstream.get_transport()
+        if transport is None:
+            raise paramiko.SSHException('Bastion connection has no transport')
+        channel = transport.open_channel(
+            'direct-tcpip',
+            (target.ip, 22),
+            ('127.0.0.1', 0),
+            timeout=CONNECT_TIMEOUT,
+        )
+        return open_ssh(
+            target.ip,
+            target.user,
+            [target.key_file] if target.key_file else [],
+            use_defaults=not target.key_file,
+            sock=channel,
+            bastion=upstream,
+            confirm_host_key=confirm_host_key,
+        )
+    except BaseException:
+        if channel is not None:
+            channel.close()
+        upstream.close()
+        raise
+
+
 def open_ssh(
     hostname: str,
     username: str,
     key_files: Sequence[str],
     *,
     use_defaults: bool,
-    sock: socket.socket | None = None,
+    sock: socket.socket | paramiko.Channel | None = None,
     port: int = 22,
     confirm_host_key: ConfirmHostKey | None = None,
+    bastion: paramiko.SSHClient | None = None,
 ) -> paramiko.SSHClient:
     """`use_defaults` enables the ssh-agent and ~/.ssh/id_* keys, like OpenSSH without IdentitiesOnly."""
     known_hosts = SSH_DIR / 'known_hosts'
     known_hosts.parent.mkdir(mode=0o700, exist_ok=True)
     known_hosts.touch(exist_ok=True)
 
-    client = paramiko.SSHClient()
-    client.load_host_keys(str(known_hosts))
-    client.set_missing_host_key_policy(AcceptNewPolicy(known_hosts, port, confirm_host_key))
+    client = paramiko.SSHClient() if bastion is None else TunnelClient(bastion)
     try:
+        client.load_host_keys(str(known_hosts))
+        client.set_missing_host_key_policy(AcceptNewPolicy(known_hosts, port, confirm_host_key))
         client.connect(
             hostname,
             port=port,

@@ -196,6 +196,7 @@ class ShellPane(TabPane):
         def write(line: str):
             self.app.call_from_thread(self.write, escape(line))
 
+        result = None
         try:
             result = connect(
                 self.resolve(),
@@ -210,6 +211,8 @@ class ShellPane(TabPane):
 
             channel = open_shell_channel(result.client)
         except Exception as e:
+            if result is not None:
+                result.client.close()
             logger.exception("Connection failed")
             self.app.call_from_thread(self.write, f"[red]✗ {escape(str(e) or type(e).__name__)}[/]")
             self.app.call_from_thread(self.set_status, 'failed')
@@ -419,11 +422,12 @@ class SSHApp(TerminalApp):
 
         def on_custom(target: Target | None):
             if target is not None:
-                self.open_shell(f'{target.user}@{ec2_name(instance)}', lambda: target)
+                suffix = ' (tunnel)' if target.tunnel is not None else ''
+                self.open_shell(f'{target.user}@{ec2_name(instance)}{suffix}', lambda: target)
 
         def on_choice(choice: str | None):
             if choice == 'custom':
-                self.push_screen(CustomConnection(self.ec2, instance), on_custom)
+                self.push_screen(CustomConnection(self.ec2, instance, self.ec2_instances), on_custom)
             elif choice:
                 self.open_ec2_shell(instance, public=choice == 'public')
 

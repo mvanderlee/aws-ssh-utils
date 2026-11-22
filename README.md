@@ -55,6 +55,11 @@ Logs are viewable with `textual console`.
 Right-click an EC2 instance and choose **Custom…** to select an SSH key, private or public IP, and username.
 The form selects the instance's matching private key from `~/.ssh` and detects the username from its AMI.
 **Connect** opens a shell using those settings directly over SSH.
+To reach an instance through a bastion, select it in the optional **Tunnel** dropdown; open the dropdown and type
+to search by name, instance ID, or IP address. Set the bastion's own SSH key, address, and username in the fields
+that appear. Its public IP is selected by default, falling back to its private IP. The target keeps its selected
+address (usually the private IP). Both hosts authenticate independently using local keys or your SSH agent.
+The tab is marked **(tunnel)** and the connection status names the bastion. Closing the shell also closes the tunnel.
 
 To keep diagnostics and crash tracebacks in a file, use the global `--log-file` option:
 
