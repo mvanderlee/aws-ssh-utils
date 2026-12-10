@@ -52,14 +52,18 @@ Scroll back with the mouse wheel or `shift+PgUp`/`shift+PgDn`; typing jumps back
 Every other key goes to the focused shell.
 Logs are viewable with `textual console`.
 
-Right-click an EC2 instance and choose **Custom…** to select an SSH key, private or public IP, and username.
+Right-click an EC2 instance and choose **Custom SSH options ...** to select an SSH key, private or public IP, and username.
 The form selects the instance's matching private key from `~/.ssh` and detects the username from its AMI.
 Saved settings appear without waiting for key discovery. A small **Loading config** spinner appears if background loading
 takes longer than a moment; discovering additional keys preserves any edits you have already made.
 **Connect** opens a shell using those settings directly over SSH.
-**Connect & Save** opens a second dialog with **Save by instance ID** and **Save by name** buttons.
-Choose one to save the settings before opening the shell, or press Escape to return to the form without saving or connecting.
-Reopening **Custom…** preloads the saved settings,
+The first action row contains **Delete** and **Save**, above **Cancel** and **Connect**.
+**Save** opens a second dialog with **Save by instance ID** and **Save by name** buttons.
+Choose one to save and return to the form without connecting, or press Escape to return without saving.
+**Delete** removes the saved entry currently in use and keeps the form open with your edits intact.
+Deleting a shared name entry affects all instances with that name in this account and region. Deleting an instance-ID
+override can reveal a shared name entry; Delete remains enabled to remove that entry too. It is disabled when no saved entry exists.
+Reopening **Custom SSH options ...** preloads the saved settings,
 and selecting that host in the sidebar automatically uses them. **Connect** alone uses any edits for that connection
 without changing the saved settings. The explicit **Connect via private IP** and **Connect via public IP** menu entries
 continue to use automatic connection strategies for the chosen address.
@@ -85,7 +89,7 @@ Instance-ID settings take precedence over name settings. Saving by name updates 
 any ID override for the current instance; other instances' overrides remain intact. Tunnel hosts are still saved by instance ID.
 Addresses come from the current instance list rather than a saved IP;
 refresh with `F5` to pick up changes. An unavailable saved address or tunnel produces an error instead of silently
-connecting another way. Reopen **Custom…** to change the settings, including selecting **No tunnel** to remove a saved tunnel.
+connecting another way. Reopen **Custom SSH options ...** to change the settings, including selecting **No tunnel** to remove a saved tunnel.
 
 Configuration is created on the first successful save, in a UTF-8 YAML file:
 

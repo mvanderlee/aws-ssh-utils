@@ -196,6 +196,22 @@ class ConnectionStore:
             if key in entry:
                 del entry[key]
         entry.update(values)
+        self._write(document)
+
+    def delete(self, settings: ConnectionSettings) -> None:
+        """Remove this ID or shared name entry only in the selected account and region."""
+        document = self._read()
+        entries = self._connections(document, self.account, self.region)
+        field = 'name' if settings.name else 'instance_id'
+        value = settings.name or settings.instance_id
+        indexes = [index for index, entry in enumerate(entries) if entry.get(field) == value]
+        if not indexes:
+            return
+        for index in reversed(indexes):
+            del entries[index]
+        self._write(document)
+
+    def _write(self, document: dict) -> None:
         temporary = None
         try:
             if not isinstance(document, CommentedMap):

@@ -296,6 +296,11 @@ def test_custom_context_menu_connects_with_selected_settings(public, tunnel, sav
                     open_shell.assert_not_called()
                     await pilot.click('#save-name' if save == 'name' else '#save-instance-id')
                     await pilot.pause()
+                    assert app.screen is dialog
+                    open_shell.assert_not_called()
+                    assert not dialog.query_one('#custom-delete', Button).disabled
+                    await pilot.click('#custom-connect')
+                    await pilot.pause()
                 assert not isinstance(app.screen, CustomConnection)
                 open_shell.assert_called_once()
                 if save:
@@ -355,14 +360,19 @@ def test_cancel_save_choice_returns_to_edited_form_without_saving_or_connecting(
                 assert dialog.query_one('#custom-user', Input).value == 'edited'
                 assert store.get('i-target') == original
                 callback.assert_not_called()
-                # Choosing by name replaces the previous ID preference and connects only after saving.
+                # Choosing by name replaces the previous ID preference without connecting.
                 await pilot.click('#custom-save')
                 await pilot.click('#save-name')
                 await pilot.pause()
-                callback.assert_called_once()
-                assert callback.call_args.args[0].user == 'edited'
+                callback.assert_not_called()
+                assert app.screen is dialog
+                assert dialog.query_one('#custom-user', Input).value == 'edited'
                 assert store.get('i-target') is None
                 assert store.get('i-replacement', 'web') == ConnectionSettings(None, 'edited', name='web')
+                await pilot.click('#custom-cancel')
+                await pilot.pause()
+                callback.assert_called_once_with(None)
+                assert store.get('i-replacement', 'web').user == 'edited'
 
     asyncio.run(run())
 
@@ -432,6 +442,63 @@ def test_saved_connections_preload_and_sidebar_uses_saved_settings_after_restart
                 app.open_ec2_shell(instance, public=False)
                 open_shell.call_args.args[1]()
                 automatic_target.assert_called_once()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('failure', [False, True])
+def test_delete_saved_settings_keeps_edits_and_handles_name_fallback(failure):
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    shared = ConnectionSettings(None, 'shared', name='web')
+    original = ConnectionSettings('i-target', 'admin')
+    app.config.save(shared)
+    app.config.save(original)
+    instance = {'InstanceId': 'i-target', 'Tags': [{'Key': 'Name', 'Value': 'web'}]}
+
+    async def run():
+        with (
+            mock.patch.object(app, 'load_ec2'),
+            mock.patch.object(app, 'load_emr'),
+            mock.patch('aws_ssh_utils.commands.custom_connection.list_ssh_key_files', return_value=[]),
+        ):
+            async with app.run_test(size=(100, 40)) as pilot:
+                callback = mock.Mock()
+                dialog = CustomConnection(app.ec2, instance, config=app.config)
+                app.push_screen(dialog, callback)
+                await pilot.pause()
+                await app.workers.wait_for_complete()
+                await pilot.pause()
+                delete = dialog.query_one('#custom-delete', Button)
+                save = dialog.query_one('#custom-save', Button)
+                cancel = dialog.query_one('#custom-cancel', Button)
+                connect = dialog.query_one('#custom-connect', Button)
+                assert delete.region.y == save.region.y < cancel.region.y == connect.region.y
+                assert delete.region.height == save.region.height == cancel.region.height == connect.region.height == 3
+                # Deletion works even with an invalid username and no available IP.
+                dialog.query_one('#custom-user', Input).value = 'invalid user'
+                if failure:
+                    with mock.patch.object(app.config, 'delete', side_effect=PermissionError('read only')):
+                        await pilot.click('#custom-delete')
+                        await pilot.pause()
+                    assert 'read only' in str(dialog.query_one('#custom-error', Static).content)
+                    assert app.config.get('i-target', 'web') == original
+                    assert not delete.disabled
+                else:
+                    await pilot.click('#custom-delete')
+                    await pilot.pause()
+                    assert app.config.get('i-target', 'web') == shared
+                    assert dialog.saved == shared
+                    assert not delete.disabled
+                    assert 'all instances named web' in str(delete.tooltip)
+                    await pilot.click('#custom-delete')
+                    await pilot.pause()
+                    assert app.config.get('i-target', 'web') is None
+                    assert app.config.get('i-other', 'web') is None
+                    assert dialog.saved is None
+                    assert delete.disabled
+                assert app.screen is dialog
+                callback.assert_not_called()
+                assert dialog.query_one('#custom-user', Input).value == 'invalid user'
 
     asyncio.run(run())
 
@@ -508,12 +575,14 @@ def test_unavailable_saved_settings_do_not_silently_fall_back(tmp_path, missing)
                     await pilot.click('#private')
                 else:
                     dialog.query_one('#tunnel-instance', Select).value = ''
-                await pilot.pause()
+                # The second click must wait for the first button press effect to finish.
+                await pilot.pause(dialog.query_one('#custom-save', Button).active_effect_duration)
                 await pilot.click('#custom-save')
                 await pilot.pause()
                 await pilot.click('#save-instance-id')
                 await pilot.pause()
-                callback.assert_called_once()
+                callback.assert_not_called()
+                assert app.screen is dialog
                 assert store.get('i-target') == ConnectionSettings('i-target', 'admin')
 
     asyncio.run(run())
@@ -626,6 +695,7 @@ def test_tunnel_selection_validation_and_stale_username_results():
                 assert instance['InstanceId'] not in dialog.tunnel_instances
                 select = dialog.query_one('#tunnel-instance', Select)
                 select.value = 'i-public'
+                await pilot.pause()
                 await pilot.pause(0.2)
                 old_generation = dialog.tunnel_generation
                 assert dialog.query_one('#custom-connect', Button).disabled

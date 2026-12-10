@@ -443,7 +443,7 @@ class SSHApp(TerminalApp):
             Option('Connect via SSM', id='ssm'),
             Option('Connect via private IP', id='private'),
             Option('Connect via public IP', id='public', disabled=not instance.get('PublicIpAddress')),
-            Option('Custom…', id='custom'),
+            Option('Custom SSH options ...', id='custom'),
         ]
 
         def on_custom(target: Target | None):

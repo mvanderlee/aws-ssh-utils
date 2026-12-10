@@ -86,7 +86,7 @@ class CustomConnection(ModalScreen[Target | None]):
     }
     CustomConnection Label { margin-top: 1; }
     CustomConnection RadioSet { width: 1fr; height: auto; }
-    CustomConnection Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
+    CustomConnection > Vertical > Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
     CustomConnection Button { margin-left: 1; }
     CustomConnection #custom-error { color: $error; height: auto; }
     CustomConnection #custom-loading { dock: bottom; height: 1; color: $text-muted; display: none; }
@@ -131,7 +131,7 @@ class CustomConnection(ModalScreen[Target | None]):
             tunnel_options.append((Text(f'{ec2_name(instance)} — {instance_id} — {addresses}'), instance_id))
         self.tunnel_options = tunnel_options
         with Vertical():
-            yield Static(f'Custom connection — {ec2_name(self.instance)}', markup=False)
+            yield Static(f'Custom SSH options — {ec2_name(self.instance)}', markup=False)
             yield Label('SSH key')
             yield Select([('Default keys / SSH agent', '')], allow_blank=False, id='custom-key', disabled=True)
             yield Label('Address')
@@ -166,10 +166,12 @@ class CustomConnection(ModalScreen[Target | None]):
                     yield Input(placeholder='SSH username', id='tunnel-user')
                     yield Static('', id='tunnel-error', markup=False)
             yield Static('', id='custom-error', markup=False)
+            with Horizontal(id='custom-saved-actions'):
+                yield Button('Delete', variant='error', id='custom-delete', disabled=True)
+                yield Button('Save', variant='success', id='custom-save', disabled=True)
             with Horizontal():
                 yield Button('Cancel', id='custom-cancel')
                 yield Button('Connect', variant='primary', id='custom-connect', disabled=True)
-                yield Button('Connect & Save', variant='success', id='custom-save', disabled=True)
             yield Static(Spinner('dots', text='Loading config'), id='custom-loading')
 
     def on_mount(self):
@@ -283,7 +285,7 @@ class CustomConnection(ModalScreen[Target | None]):
             return
         self.defaults_ready = True
         self.set_loading_task('config', False)
-        self.saved = saved
+        self.set_saved(saved)
         # Keep explicit paths selectable even when discovery cannot find them on this machine.
         keys = list(keys)
         for settings in (saved, saved.tunnel if saved else None):
@@ -316,6 +318,18 @@ class CustomConnection(ModalScreen[Target | None]):
                     ],
                 )
             tunnel_select.value = saved.tunnel.instance_id
+
+    def set_saved(self, saved: ConnectionSettings | None):
+        self.saved = saved
+        button = self.query_one('#custom-delete', Button)
+        button.disabled = saved is None
+        button.tooltip = (
+            f'Delete shared settings for all instances named {saved.name} in this account and region.'
+            if saved and saved.name
+            else f'Delete saved settings for {saved.instance_id}.'
+            if saved
+            else 'No saved settings to delete.'
+        )
 
     def set_connect_disabled(self, disabled: bool):
         for selector in ('#custom-connect', '#custom-save'):
@@ -397,6 +411,17 @@ class CustomConnection(ModalScreen[Target | None]):
         if event.button.id == 'custom-cancel':
             self.action_cancel()
             return
+        if event.button.id == 'custom-delete':
+            if self.saved is not None:
+                try:
+                    self.config.delete(self.saved)
+                    self.set_saved(self.config.get(self.instance.get('InstanceId', ''), ec2_name_tag(self.instance)))
+                except (ConfigError, OSError) as exc:
+                    self.query_one('#custom-error', Static).update(str(exc))
+                    return
+                self.query_one('#custom-error', Static).update('')
+                self.notify('Saved connection settings deleted.')
+            return
         user_input = self.query_one('#custom-user', Input)
         user = user_input.value.strip()
         error = self.query_one('#custom-error', Static)
@@ -472,7 +497,9 @@ class CustomConnection(ModalScreen[Target | None]):
                 except (ConfigError, OSError) as exc:
                     error.update(str(exc))
                     return
-                self.dismiss(target)
+                self.set_saved(selected)
+                error.update('')
+                self.notify('Connection settings saved.')
 
             self.app.push_screen(SaveConnectionAs(self.instance), on_save_as)
         else:

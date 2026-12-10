@@ -106,7 +106,49 @@ def test_invalid_config_is_reported_and_never_overwritten(tmp_path, content):
         store.get('i-test')
     with pytest.raises(ConfigError):
         store.save(ConnectionSettings('i-test', 'admin'))
+    with pytest.raises(ConfigError):
+        store.delete(ConnectionSettings('i-test', 'admin'))
     assert path.read_text(encoding='utf-8') == content
+
+
+@pytest.mark.parametrize('by_name', [False, True])
+def test_delete_preserves_other_entries_scopes_comments_and_file_on_failure(tmp_path, by_name):
+    path = tmp_path / 'config.yaml'
+    path.write_text('# Keep this comment\ndefaults: {user: ubuntu}\n', encoding='utf-8')
+    store = ConnectionStore(path, account='123', region='eu-west-1')
+    shared = ConnectionSettings(None, 'shared', name='web')
+    override = ConnectionSettings('i-target', 'admin')
+    for settings in (shared, override, ConnectionSettings('i-other', 'other')):
+        store.save(settings)
+    others = [
+        ConnectionStore(path, account='456', region='eu-west-1'),
+        ConnectionStore(path, account='123', region='eu-west-2'),
+    ]
+    selected = shared if by_name else override
+    for other in others:
+        other.save(selected)
+    original = path.read_bytes()
+    with mock.patch('aws_ssh_utils.config.os.replace', side_effect=PermissionError('read only')):
+        with pytest.raises(ConfigError, match='Could not save'):
+            store.delete(selected)
+    assert path.read_bytes() == original
+    store.delete(selected)
+    assert store.get('i-target', 'web') == (override if by_name else shared)
+    assert store.get('i-new', 'web') == (None if by_name else shared)
+    assert store.get('i-other').user == 'other'
+    for other in others:
+        assert other.get('i-target', 'web') == selected
+    assert '# Keep this comment' in path.read_text(encoding='utf-8')
+    assert YAML(typ='safe').load(path)['defaults'] == {'user': 'ubuntu'}
+    after_delete = path.read_bytes()
+    store.delete(selected)
+    assert path.read_bytes() == after_delete
+
+
+def test_delete_missing_file_does_not_create_it(tmp_path):
+    store = ConnectionStore(tmp_path / 'config.yaml')
+    store.delete(ConnectionSettings('i-target', 'admin'))
+    assert not store.path.exists()
 
 
 def test_name_settings_follow_replacements_and_instance_id_overrides_take_precedence(tmp_path):
