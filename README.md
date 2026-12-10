@@ -63,6 +63,8 @@ Reopening **Custom…** preloads the saved settings,
 and selecting that host in the sidebar automatically uses them. **Connect** alone uses any edits for that connection
 without changing the saved settings. The explicit **Connect via private IP** and **Connect via public IP** menu entries
 continue to use automatic connection strategies for the chosen address.
+**Connect via SSM**, the first menu entry, opens only an SSM session, bypassing saved settings and SSH configuration.
+It leaves saved settings unchanged and does not fall back to SSH if SSM is unavailable or fails.
 To reach an instance through a bastion, select it in the optional **Tunnel** dropdown; open the dropdown and type
 to search by name, instance ID, or IP address. Set the bastion's own SSH key, address, and username in the fields
 that appear. Its public IP is selected by default, falling back to its private IP. The target keeps its selected

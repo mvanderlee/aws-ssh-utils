@@ -1,5 +1,6 @@
 import asyncio
 import shlex
+from dataclasses import replace
 from unittest import mock
 
 import pytest
@@ -127,7 +128,7 @@ def test_switching_shell_tabs_restores_keyboard_input(paste_after_dialog):
 
 @pytest.mark.parametrize(
     ('menu_index', 'expected_ip'),
-    [pytest.param(0, '10.0.0.1', id='private'), pytest.param(1, '1.2.3.4', id='public')],
+    [pytest.param(1, '10.0.0.1', id='private'), pytest.param(2, '1.2.3.4', id='public')],
 )
 def test_ec2_right_click_menu_connects_via_chosen_ip(menu_index, expected_ip):
     """Right click opens the menu instead of connecting; the chosen entry picks the IP."""
@@ -155,6 +156,44 @@ def test_ec2_right_click_menu_connects_via_chosen_ip(menu_index, expected_ip):
                 assert open_shell.call_args.args[1]().ip == expected_ip
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('invalid_config', [False, True])
+def test_ssm_context_menu_bypasses_saved_settings(invalid_config):
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(True, False), 100)
+    instance = {'InstanceId': 'i-123', 'Tags': [{'Key': 'Name', 'Value': 'web'}]}
+    app.config.save(ConnectionSettings(None, 'admin', 'public', name='web'))
+    if invalid_config:
+        app.config.path.write_text('[invalid', encoding='utf-8')
+    original_config = app.config.path.read_bytes()
+
+    async def run():
+        with (
+            mock.patch.object(app, 'load_ec2'),
+            mock.patch.object(app, 'load_emr'),
+            mock.patch.object(app, 'open_shell') as open_shell,
+            mock.patch.object(app.config, 'get') as load_saved,
+            mock.patch('aws_ssh_utils.commands.app.ec2_target') as automatic_target,
+        ):
+            async with app.run_test(size=(140, 40)) as pilot:
+                app.set_ec2_instances([instance])
+                await pilot.pause()
+                await pilot.click('#ec2-list', offset=(2, 1), button=3)
+                menu = app.screen.query_one(OptionList)
+                assert menu.get_option_at_index(0).prompt == 'Connect via SSM'
+                open_shell.assert_not_called()
+                await pilot.click(menu, offset=(2, 1))
+                await pilot.pause()
+                assert not isinstance(app.screen, ContextMenu)
+                open_shell.assert_called_once()
+                title, resolve = open_shell.call_args.args
+                assert title == 'web (SSM)'
+                assert resolve() == Target(instance_id='i-123', ip='', user='', ssm_only=True)
+                load_saved.assert_not_called()
+                automatic_target.assert_not_called()
+
+    asyncio.run(run())
+    assert app.config.path.read_bytes() == original_config
 
 
 @pytest.mark.parametrize(
@@ -264,6 +303,36 @@ def test_shell_open_failure_closes_connection():
                 client.close.assert_called_once()
 
     asyncio.run(run())
+
+
+@pytest.mark.parametrize('state', ['connected', 'failed', 'skipped'])
+def test_ssm_only_never_tries_ssh(state):
+    env = Environment(state != 'skipped', True, profile='prod', region='eu-west-1')
+    target = replace(TARGET, ssm_only=True)
+    progress = []
+    with (
+        mock.patch.object(connection, 'find_ssh_config') as ssh_config,
+        mock.patch.object(connection, 'find_ssh_key_file') as find_key,
+        mock.patch.object(connection, 'open_ssh') as open_ssh,
+        mock.patch.object(connection.SSMSession, 'open') as open_ssm,
+    ):
+        if state == 'failed':
+            open_ssm.side_effect = OSError('SSM denied')
+        result = connect(target, env, on_output=lambda _: None, on_waiting=lambda: None, on_progress=progress.append)
+        assert result == (Connection(open_ssm.return_value, 'AWS SSM') if state == 'connected' else None)
+        if state == 'skipped':
+            open_ssm.assert_not_called()
+            assert progress[-1][0].detail == 'AWS CLI or session-manager-plugin not installed'
+        else:
+            open_ssm.assert_called_once_with(
+                ['aws', 'ssm', 'start-session', '--target', 'i-123', '--profile', 'prod', '--region', 'eu-west-1'],
+            )
+        if state == 'failed':
+            assert progress[-1][0].detail == 'SSM denied'
+        assert [(a.via, a.state) for a in progress[-1]] == [('AWS SSM', state)]
+        ssh_config.assert_not_called()
+        find_key.assert_not_called()
+        open_ssh.assert_not_called()
 
 
 def test_connect_tries_every_strategy_in_order_and_reports_progress():

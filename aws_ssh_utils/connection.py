@@ -48,6 +48,8 @@ class Target:
     """Connect directly with this user, IP and key, bypassing automatic connection strategies."""
     tunnel: 'Target | None' = None
     """Bastion to authenticate to before opening SSH to this target."""
+    ssm_only: bool = False
+    """Open only a keyless SSM shell, bypassing SSH settings and fallbacks."""
 
 
 @dataclass(frozen=True)
@@ -100,6 +102,7 @@ def connect(
     Unknown host keys are trusted, unless `confirm_host_key` declines them.
     With `target.ssh_only`, only the supplied SSH settings are tried.
     With `target.tunnel`, SSH is opened through that bastion using each host's supplied settings.
+    With `target.ssm_only`, only SSM is tried, regardless of SSH settings.
     """
     open_ssh_ = partial(open_ssh, confirm_host_key=confirm_host_key)
     attempts: list[Attempt] = []
@@ -121,6 +124,14 @@ def connect(
         attempts[i] = replace(attempt, state='connected')
         on_progress(list(attempts))
         return Connection(client, attempt.via)
+
+    command = ssm_command(target.instance_id, env)
+    ssm = Attempt('AWS SSM', shlex.join(command), lambda: SSMSession.open(command))
+    if not env.ssm_installed:
+        ssm = replace(ssm, state='skipped', detail="AWS CLI or session-manager-plugin not installed")
+    if target.ssm_only:
+        attempts.append(ssm)
+        return try_attempt(0)
 
     if target.tunnel is not None:
         bastion = target.tunnel
@@ -161,11 +172,7 @@ def connect(
             ),
         )
 
-    command = ssm_command(target.instance_id, env)
-    ssm = Attempt('AWS SSM', shlex.join(command), lambda: SSMSession.open(command))
-    attempts.append(
-        ssm if env.ssm_installed else replace(ssm, state='skipped', detail="AWS CLI or session-manager-plugin not installed"),
-    )
+    attempts.append(ssm)
     for i in range(len(attempts)):
         if result := try_attempt(i):
             return result

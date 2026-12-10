@@ -440,6 +440,7 @@ class SSHApp(TerminalApp):
             return
         instance = self.ec2_instance(event.widget.get_option_at_index(index).id)
         options = [
+            Option('Connect via SSM', id='ssm'),
             Option('Connect via private IP', id='private'),
             Option('Connect via public IP', id='public', disabled=not instance.get('PublicIpAddress')),
             Option('Custom…', id='custom'),
@@ -451,7 +452,12 @@ class SSHApp(TerminalApp):
                 self.open_shell(f'{target.user}@{ec2_name(instance)}{suffix}', lambda: target)
 
         def on_choice(choice: str | None):
-            if choice == 'custom':
+            if choice == 'ssm':
+                self.open_shell(
+                    f'{ec2_name(instance)} (SSM)',
+                    lambda: Target(instance_id=instance.get('InstanceId', ''), ip='', user='', ssm_only=True),
+                )
+            elif choice == 'custom':
                 self.push_screen(CustomConnection(self.ec2, instance, self.ec2_instances, config=self.config), on_custom)
             elif choice:
                 self.open_ec2_shell(instance, public=choice == 'public')

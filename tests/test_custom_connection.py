@@ -259,7 +259,7 @@ def test_custom_context_menu_connects_with_selected_settings(public, tunnel, sav
                 await pilot.pause()
                 await pilot.click('#ec2-list', offset=(2, 1), button=3)
                 assert isinstance(app.screen, ContextMenu)
-                await pilot.click(app.screen.query_one(OptionList), offset=(2, 3))
+                await pilot.click(app.screen.query_one(OptionList), offset=(2, 4))
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 dialog = app.screen
@@ -399,7 +399,7 @@ def test_saved_connections_preload_and_sidebar_uses_saved_settings_after_restart
                 app.set_ec2_instances([instance, bastion])
                 await pilot.pause()
                 await pilot.click('#ec2-list', offset=(2, 1), button=3)
-                await pilot.click(app.screen.query_one(OptionList), offset=(2, 3))
+                await pilot.click(app.screen.query_one(OptionList), offset=(2, 4))
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 dialog = app.screen
