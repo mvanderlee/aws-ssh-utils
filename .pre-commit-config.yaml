@@ -3,7 +3,11 @@ repos:
   rev: v6.0.0
   hooks:
   - id: check-added-large-files
-    exclude: ^uv.lock
+    exclude: ^(uv\.lock|docs/images/demo\.gif)$
+  - id: check-added-large-files
+    name: check demo GIF size
+    files: ^docs/images/demo\.gif$
+    args: [--maxkb=1024]
   - id: check-shebang-scripts-are-executable
   # - id: check-yaml
   - id: detect-aws-credentials

@@ -1,0 +1,2 @@
+/* Apply one bundled font to terminal text, icons, and the screenshot title. */
+text { font-family: "FiraCode Nerd Font" !important; }

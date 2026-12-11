@@ -24,6 +24,10 @@ It utilizes [questionary](https://pypi.org/project/questionary/) to ask you whic
 
 Terminal UI to browse EC2 instances and EMR clusters, with SSM or SSH shells in tabs.
 It's the default command, so `aws_ssh` and `aws_ssh -p my-profile` launch it too.
+
+[![Watch the guided AWS SSH demo](https://asciinema.org/a/pwXMGfn3KhiYGDgB.svg)](https://asciinema.org/a/pwXMGfn3KhiYGDgB)
+
+
 Each connection tries, in order: `~/.ssh/config`, a keyless AWS SSM shell, opkssh (via instance/cluster tags),
 the instance's EC2 key found in `~/.ssh`, then your default keys/ssh-agent.
 SSM uses `aws ssm start-session --target INSTANCE_ID` with the selected profile and region. It requires the AWS CLI,
@@ -53,6 +57,9 @@ Every other key goes to the focused shell.
 Logs are viewable with `textual console`.
 
 Right-click an EC2 instance and choose **Custom SSH options ...** to select an SSH key, private or public IP, and username.
+
+![Custom SSH options with fictional settings](docs/images/custom-ssh.png)
+
 The form selects the instance's matching private key from `~/.ssh` and detects the username from its AMI.
 Saved settings appear without waiting for key discovery. A small **Loading config** spinner appears if background loading
 takes longer than a moment; discovering additional keys preserves any edits you have already made.

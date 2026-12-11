@@ -101,6 +101,9 @@ pip-selfcheck.json
 
 .vscode
 .venv
+.venv-demo/
+.demo-cache/
+/docs/images/demo.cast
 /.env
 .minio.sys/
 tests/data/minio/bucket1/Storage/
