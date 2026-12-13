@@ -101,6 +101,41 @@ def test_ssh_config_is_tried_before_keyless_ssm(config_succeeds):
         assert [attempt.state for attempt in progress[-1]] == ['failed', 'connected']
 
 
+@pytest.mark.parametrize('success', ['config', 'opkssh', 'ec2_key', 'defaults', None])
+def test_disabling_ssm_preserves_ssh_strategies_without_ssm_fallback(success):
+    target = Target('i-123', '10.0.0.1', 'ubuntu', key_name='my-key', opkssh_provider='issuer,client', allow_ssm=False)
+    env = Environment(True, True)
+    client = mock.Mock()
+    tried = []
+    progress = []
+
+    def attempt(strategy):
+        tried.append(strategy)
+        if strategy == success:
+            return client
+        raise OSError('SSH unavailable')
+
+    def open_ssh(host, user, keys, **kwargs):
+        assert (host, user) == (target.ip, target.user)
+        return attempt('opkssh' if keys == ['/keys/opkssh'] else 'ec2_key' if keys else 'defaults')
+
+    with (
+        mock.patch.object(connection, 'find_ssh_config', return_value=('my-host', {})),
+        mock.patch.object(connection, 'open_with_config', side_effect=lambda *args: attempt('config')),
+        mock.patch.object(connection, 'find_ssh_key_file', return_value='/keys/my-key.pem'),
+        mock.patch.object(connection, 'opkssh_login', return_value='/keys/opkssh'),
+        mock.patch.object(connection, 'open_ssh', side_effect=open_ssh),
+        mock.patch.object(connection.SSMSession, 'open') as ssm,
+    ):
+        result = connection.connect(target, env, lambda _: None, lambda: None, progress.append)
+
+    strategies = ['config', 'opkssh', 'ec2_key', 'defaults']
+    assert tried == (strategies[: strategies.index(success) + 1] if success else strategies)
+    assert result.client is client if success else result is None
+    assert all(attempt.via != 'AWS SSM' for snapshot in progress for attempt in snapshot)
+    ssm.assert_not_called()
+
+
 def test_ssm_preserves_split_startup_output_unicode_and_eof():
     process = FakePty('\x1b[0mStarting session with Ses', 'sionId: example\r\n', 'héllo\r\n', EOFError())
     with mock.patch.object(session, 'spawn_pty', return_value=process):

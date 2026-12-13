@@ -50,6 +50,8 @@ class Target:
     """Bastion to authenticate to before opening SSH to this target."""
     ssm_only: bool = False
     """Open only a keyless SSM shell, bypassing SSH settings and fallbacks."""
+    allow_ssm: bool = True
+    """Include SSM in automatic connection strategies; ignored when `ssm_only` is set."""
 
 
 @dataclass(frozen=True)
@@ -103,6 +105,7 @@ def connect(
     With `target.ssh_only`, only the supplied SSH settings are tried.
     With `target.tunnel`, SSH is opened through that bastion using each host's supplied settings.
     With `target.ssm_only`, only SSM is tried, regardless of SSH settings.
+    With `target.allow_ssm=False`, automatic strategies try only SSH.
     """
     open_ssh_ = partial(open_ssh, confirm_host_key=confirm_host_key)
     attempts: list[Attempt] = []
@@ -172,7 +175,8 @@ def connect(
             ),
         )
 
-    attempts.append(ssm)
+    if target.allow_ssm:
+        attempts.append(ssm)
     for i in range(len(attempts)):
         if result := try_attempt(i):
             return result

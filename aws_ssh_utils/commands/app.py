@@ -483,7 +483,11 @@ class SSHApp(TerminalApp):
 
         def resolve() -> Target:
             target = ec2_target(self.ec2, instance)
-            return replace(target, ip=instance.get('PublicIpAddress', '')) if public else target
+            return replace(
+                target,
+                ip=instance.get('PublicIpAddress', '') if public else target.ip,
+                allow_ssm=public is None,
+            )
 
         self.open_shell(f'{ec2_name(instance)} (public)' if public else ec2_name(instance), resolve)
 

@@ -260,6 +260,7 @@ def test_custom_context_menu_connects_with_selected_settings(public, tunnel, sav
                 await pilot.click('#ec2-list', offset=(2, 1), button=3)
                 assert isinstance(app.screen, ContextMenu)
                 await pilot.click(app.screen.query_one(OptionList), offset=(2, 4))
+                await pilot.pause()
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 dialog = app.screen
@@ -401,7 +402,10 @@ def test_saved_connections_preload_and_sidebar_uses_saved_settings_after_restart
             mock.patch.object(app, 'load_ec2'),
             mock.patch.object(app, 'load_emr'),
             mock.patch.object(app, 'open_shell') as open_shell,
-            mock.patch('aws_ssh_utils.commands.app.ec2_target') as automatic_target,
+            mock.patch(
+                'aws_ssh_utils.commands.app.ec2_target',
+                return_value=Target('i-target', '10.0.0.1', 'ec2-user'),
+            ) as automatic_target,
             mock.patch('aws_ssh_utils.commands.custom_connection.list_ssh_key_files', return_value=[]),
             mock.patch('aws_ssh_utils.commands.custom_connection.guess_ec2_user') as guess_user,
         ):
@@ -409,7 +413,9 @@ def test_saved_connections_preload_and_sidebar_uses_saved_settings_after_restart
                 app.set_ec2_instances([instance, bastion])
                 await pilot.pause()
                 await pilot.click('#ec2-list', offset=(2, 1), button=3)
+                await pilot.pause()
                 await pilot.click(app.screen.query_one(OptionList), offset=(2, 4))
+                await pilot.pause()
                 await app.workers.wait_for_complete()
                 await pilot.pause()
                 dialog = app.screen
@@ -440,7 +446,7 @@ def test_saved_connections_preload_and_sidebar_uses_saved_settings_after_restart
                 automatic_target.assert_not_called()
                 # Explicit context-menu address choices still override automatic saved selection.
                 app.open_ec2_shell(instance, public=False)
-                open_shell.call_args.args[1]()
+                assert open_shell.call_args.args[1]() == Target('i-target', '10.0.0.1', 'ec2-user', allow_ssm=False)
                 automatic_target.assert_called_once()
 
     asyncio.run(run())

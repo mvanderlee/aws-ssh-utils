@@ -324,7 +324,7 @@ def test_switching_shell_tabs_restores_keyboard_input(paste_after_dialog):
 )
 def test_ec2_right_click_menu_connects_via_chosen_ip(menu_index, expected_ip):
     """Right click opens the menu instead of connecting; the chosen entry picks the IP."""
-    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(True, False), 100)
     instance = {'InstanceId': 'i-123', 'PrivateIpAddress': '10.0.0.1', 'PublicIpAddress': '1.2.3.4'}
 
     async def run():
@@ -345,7 +345,24 @@ def test_ec2_right_click_menu_connects_via_chosen_ip(menu_index, expected_ip):
                 await pilot.click(app.screen.query_one(OptionList), offset=(2, 1 + menu_index))
                 await pilot.pause()
                 assert not isinstance(app.screen, ContextMenu)
-                assert open_shell.call_args.args[1]().ip == expected_ip
+                target = open_shell.call_args.args[1]()
+                assert target.ip == expected_ip
+                with (
+                    mock.patch.object(connection, 'find_ssh_config', return_value=None),
+                    mock.patch.object(connection, 'find_ssh_key_file', return_value='/keys/my-key.pem'),
+                    mock.patch.object(connection, 'open_ssh') as ssh,
+                    mock.patch.object(connection.SSMSession, 'open') as ssm,
+                ):
+                    result = connect(target, app.env, lambda _: None, lambda: None, lambda _: None)
+                assert result == Connection(ssh.return_value, 'my-key')
+                ssh.assert_called_once_with(
+                    expected_ip,
+                    'ec2-user',
+                    ['/keys/my-key.pem'],
+                    use_defaults=False,
+                    confirm_host_key=None,
+                )
+                ssm.assert_not_called()
 
     asyncio.run(run())
 

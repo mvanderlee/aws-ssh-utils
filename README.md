@@ -80,7 +80,7 @@ override can reveal a shared name entry; Delete remains enabled to remove that e
 Reopening **Custom SSH options ...** preloads the saved settings,
 and selecting that host in the sidebar automatically uses them. **Connect** alone uses any edits for that connection
 without changing the saved settings. The explicit **Connect via private IP** and **Connect via public IP** menu entries
-continue to use automatic connection strategies for the chosen address.
+use SSH connection strategies for the chosen address (SSH config, opkssh, EC2 key, then default keys/agent), skipping SSM.
 **Connect via SSM**, the first menu entry, opens only an SSM session, bypassing saved settings and SSH configuration.
 It leaves saved settings unchanged and does not fall back to SSH if SSM is unavailable or fails.
 To reach an instance through a bastion, select it in the optional **Tunnel** dropdown; open the dropdown and type
