@@ -7,6 +7,7 @@ import pytest
 from click.testing import CliRunner
 from rich.console import Console
 from textual import events
+from textual._xterm_parser import XTermParser
 from textual.app import App
 from textual.widgets import OptionList, RichLog, Static, TabbedContent
 
@@ -57,6 +58,24 @@ def test_selected_profile_uses_resolved_account_and_region(profile, account, reg
     app_class.return_value.run.assert_called_once()
 
 
+@pytest.mark.parametrize('variable', ['AWS_PROFILE', 'AWS_DEFAULT_PROFILE', None])
+def test_app_captures_environment_selected_profile_for_connection_commands(monkeypatch, variable):
+    monkeypatch.delenv('AWS_PROFILE', raising=False)
+    monkeypatch.delenv('AWS_DEFAULT_PROFILE', raising=False)
+    if variable:
+        monkeypatch.setenv(variable, 'inherited-profile')
+    session = mock.Mock(region_name='eu-west-1', profile_name='inherited-profile' if variable else 'default')
+    session.client.return_value.get_caller_identity.return_value = {'Account': '123'}
+    with (
+        mock.patch('aws_ssh_utils.commands.app.boto3.Session', return_value=session),
+        mock.patch('aws_ssh_utils.commands.app.detect_environment') as detect,
+        mock.patch('aws_ssh_utils.commands.app.terminal_logging'),
+        mock.patch('aws_ssh_utils.commands.app.SSHApp'),
+    ):
+        app_command.callback(profile=None, region=None, scrollback=100)
+    detect.assert_called_once_with('inherited-profile' if variable else None, 'eu-west-1')
+
+
 @pytest.mark.parametrize('by_name', [False, True])
 @pytest.mark.parametrize('sidebar', ['ec2', 'emr'])
 def test_sidebar_uses_saved_connection_for_selected_instance(by_name, sidebar):
@@ -84,6 +103,179 @@ def test_invalid_config_reports_error_without_starting_automatic_connection():
         app.open_ec2_shell({'InstanceId': 'i-123', 'PrivateIpAddress': '10.0.0.1'})
     open_shell.assert_not_called()
     assert notify.call_args.kwargs['severity'] == 'error'
+
+
+@pytest.mark.parametrize('choose', [True, False])
+@pytest.mark.parametrize('mouse_source', ['pilot', 'terminal', 'terminal-batched'])
+def test_shell_tab_context_menu_copies_clicked_tabs_successful_command(choose, mouse_source):
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(True, False, 'prod', 'eu-west-1'), 100)
+    app.animation_level = 'none'
+    command = 'aws ssm start-session --target i-123 --profile prod --region eu-west-1'
+
+    async def run():
+        with (
+            mock.patch.object(app, 'load_ec2'),
+            mock.patch.object(app, 'load_emr'),
+            mock.patch.object(ShellPane, 'connect'),
+            mock.patch.object(Terminal, 'read_channel'),
+            mock.patch.object(app, 'copy_to_clipboard', wraps=app.copy_to_clipboard) as copy,
+        ):
+            async with app.run_test(size=(140, 40)) as pilot:
+                app.open_shell('First', lambda: TARGET)
+                await pilot.pause()
+                pane = app.query_one(ShellPane)
+                pane.set_attempts(
+                    [
+                        Attempt('SSH config', 'ssh wrong-host', mock.Mock(), state='failed'),
+                        Attempt('AWS SSM', command, mock.Mock(), state='connected'),
+                        Attempt('default key', 'ssh other-host', mock.Mock()),
+                    ],
+                )
+                await pane.attach('AWS SSM', Terminal(mock.Mock(), mock.Mock()))
+                app.open_shell('Second', lambda: TARGET)
+                await pilot.pause()
+                shells = app.query_one('#shells', TabbedContent)
+                shells.active = 'shell-1'
+                await pilot.pause()
+                assert shells.active == 'shell-1'
+
+                tab = shells.get_tab(pane)
+                if mouse_source.startswith('terminal'):
+                    # The real terminal parser supplies coordinates, not a widget.
+                    # Feed press and release through the app's input dispatch too.
+                    parser = XTermParser()
+                    x, y = tab.region.offset
+                    for suffix in ('M', 'm'):
+                        for event in parser.feed(f'\x1b[<2;{x + 1};{y + 1}{suffix}'):
+                            assert event.widget is None
+                            app.post_message(event)
+                        if mouse_source == 'terminal':
+                            await pilot.pause()
+                else:
+                    # The menu opens on MouseDown, before the tab can activate.
+                    await pilot.mouse_down(tab, button=3)
+                await pilot.pause()
+                assert isinstance(app.screen, ContextMenu)
+                assert shells.active == 'shell-1'
+                menu = app.screen.query_one(OptionList)
+                option = menu.get_option_at_index(0)
+                assert option.prompt == 'Copy connection command'
+                assert not option.disabled
+                assert app.focused is menu
+                if choose:
+                    await pilot.click(menu, offset=(2, 1))
+                else:
+                    await pilot.press('escape')
+                await pilot.pause()
+                assert not isinstance(app.screen, ContextMenu)
+                if choose:
+                    copy.assert_called_once_with(command)
+                    assert app.clipboard == command
+                else:
+                    copy.assert_not_called()
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('state', ['pending', 'connecting', 'failed', 'skipped'])
+def test_shell_tab_copy_disabled_without_successful_connection(state):
+    app = SSHApp(mock.Mock(), mock.Mock(), Environment(False, False), 100)
+    app.animation_level = 'none'
+
+    async def run():
+        with (
+            mock.patch.object(app, 'load_ec2'),
+            mock.patch.object(app, 'load_emr'),
+            mock.patch.object(ShellPane, 'connect'),
+        ):
+            async with app.run_test(size=(140, 40)) as pilot:
+                app.open_shell('First', lambda: TARGET)
+                await pilot.pause()
+                pane = app.query_one(ShellPane)
+                pane.set_attempts([Attempt('SSH', 'ssh example', mock.Mock(), state=state)])
+                await pilot.mouse_down(app.query_one('#shells', TabbedContent).get_tab(pane), button=3)
+                await pilot.pause()
+                assert isinstance(app.screen, ContextMenu)
+                assert app.screen.query_one(OptionList).get_option_at_index(0).disabled
+                await pilot.press('enter', 'escape')
+                assert app.clipboard == ''
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize('strategy', ['ssm', 'key', 'default', 'config', 'opkssh', 'tunnel'])
+def test_shell_command_preserves_successful_strategy_settings(strategy):
+    target = Target('i-123', '10.0.0.1', 'ubuntu')
+    env = Environment(strategy == 'ssm', strategy == 'opkssh', 'production', 'eu-west-1')
+    if strategy in ('key', 'tunnel'):
+        target = replace(target, key_file='/keys/my key.pem', ssh_only=True)
+    if strategy == 'tunnel':
+        target = replace(target, tunnel=Target('i-jump', '1.2.3.4', 'admin', key_file='/keys/jump key.pem'))
+    if strategy == 'opkssh':
+        target = replace(target, opkssh_provider='issuer,client')
+    pane = ShellPane('Test', lambda: target, env, 100)
+    snapshots = []
+    with (
+        mock.patch.object(connection, 'find_ssh_config', return_value=('my-alias', {}) if strategy == 'config' else None),
+        mock.patch.object(connection, 'find_ssh_key_file', return_value=None),
+        mock.patch.object(connection, 'open_ssh'),
+        mock.patch.object(connection, 'open_with_config'),
+        mock.patch.object(connection, 'open_tunnel'),
+        mock.patch.object(connection, 'opkssh_login', return_value=str(connection.opkssh_key_path('issuer,client'))),
+        mock.patch.object(connection.SSMSession, 'open'),
+    ):
+        assert connect(target, env, mock.Mock(), mock.Mock(), snapshots.append) is not None
+    pane.attempts = snapshots[-1]
+    args = shlex.split(pane.connection_command)
+    if strategy == 'ssm':
+        assert args == [
+            'aws',
+            'ssm',
+            'start-session',
+            '--target',
+            'i-123',
+            '--profile',
+            'production',
+            '--region',
+            'eu-west-1',
+        ]
+    elif strategy == 'config':
+        # Paramiko defaults to the detected username when the alias omits User.
+        assert args == ['ssh', '-l', 'ubuntu', 'my-alias']
+    elif strategy == 'default':
+        assert args == ['ssh', 'ubuntu@10.0.0.1']
+    elif strategy == 'key':
+        assert args == ['ssh', '-o', 'IdentitiesOnly=yes', '-i', '/keys/my key.pem', 'ubuntu@10.0.0.1']
+    elif strategy == 'opkssh':
+        key = str(connection.opkssh_key_path('issuer,client'))
+        assert args == [
+            'opkssh',
+            'login',
+            '--provider',
+            'issuer,client',
+            '-i',
+            key,
+            '&&',
+            'ssh',
+            '-o',
+            'IdentitiesOnly=yes',
+            '-i',
+            key,
+            'ubuntu@10.0.0.1',
+        ]
+    else:
+        assert args[:2] == ['ssh', '-o']
+        assert shlex.split(args[2].removeprefix('ProxyCommand=')) == [
+            'ssh',
+            '-o',
+            'IdentitiesOnly=yes',
+            '-i',
+            '/keys/jump key.pem',
+            '-W',
+            '%h:%p',
+            'admin@1.2.3.4',
+        ]
+        assert args[3:] == ['-o', 'IdentitiesOnly=yes', '-i', '/keys/my key.pem', 'ubuntu@10.0.0.1']
 
 
 @pytest.mark.parametrize('paste_after_dialog', [False, True])

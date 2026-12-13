@@ -56,6 +56,13 @@ Scroll back with the mouse wheel or `shift+PgUp`/`shift+PgDn`; typing jumps back
 Every other key goes to the focused shell.
 Logs are viewable with `textual console`.
 
+Right-click a shell tab and choose **Copy connection command** to copy the command for its successful connection.
+SSM commands include the selected AWS profile and region; SSH commands include the username, address, key, and any
+tunnel settings used by that tab. SSH-config connections reuse the matching alias. The action is disabled until a
+connection succeeds. Copying uses your terminal's clipboard support (OSC 52).
+The first entry uses PowerShell syntax on Windows and POSIX shell syntax elsewhere. Additional entries copy commands
+for Bash/zsh, PowerShell, or cmd.exe, so key paths and tunnel commands get the quoting required by the destination shell.
+
 Right-click an EC2 instance and choose **Custom SSH options ...** to select an SSH key, private or public IP, and username.
 
 ![Custom SSH options with fictional settings](docs/images/custom-ssh.png)

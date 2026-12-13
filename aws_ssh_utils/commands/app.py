@@ -1,3 +1,4 @@
+import os
 import sys
 import time
 from collections.abc import Callable
@@ -18,13 +19,16 @@ from textual import events, work
 from textual.app import ComposeResult
 from textual.binding import Binding, BindingType
 from textual.containers import Horizontal
+from textual.errors import NoWidget
 from textual.geometry import Offset
 from textual.screen import ModalScreen
 from textual.widgets import Footer, Input, OptionList, RichLog, Static, TabbedContent, TabPane, Tree
 from textual.widgets.option_list import Option
+from textual.widgets.tabbed_content import ContentTab
 from textual.widgets.tree import TreeNode
 
 from aws_ssh_utils.cli_utils import detect_environment, detect_scrollback, render_attempts, scrollback_option
+from aws_ssh_utils.command_line import DEFAULT_SHELL, Shell, connection_command
 from aws_ssh_utils.commands.custom_connection import CustomConnection
 from aws_ssh_utils.config import ConfigError, ConnectionStore
 from aws_ssh_utils.connection import Attempt, Environment, Target, connect, open_shell_channel
@@ -66,7 +70,12 @@ def app(profile: str | None = None, region: str | None = None, scrollback: int |
         Console().print(f"[red]✗[/] {escape(str(e))}")
         sys.exit(1)
 
-    env = detect_environment(profile, session.region_name)
+    # Freeze an environment-selected profile for copied SSM commands. Do not
+    # force --profile default when authentication came from environment credentials.
+    selected_profile = profile
+    if selected_profile is None and (os.getenv('AWS_PROFILE') or os.getenv('AWS_DEFAULT_PROFILE')):
+        selected_profile = session.profile_name
+    env = detect_environment(selected_profile, session.region_name)
     scrollback = detect_scrollback() if scrollback is None else scrollback
     with terminal_logging():
         config = ConnectionStore(account=identity['Account'], region=session.region_name or '')
@@ -166,6 +175,11 @@ class ShellPane(TabPane):
         self.status: Status = 'connecting'
         self.spinner = Spinner('dots')
         self.attempts: list[Attempt] = []
+
+    @property
+    def connection_command(self) -> str | None:
+        """Keep the successful attempt's settings, even after its progress display is removed."""
+        return next((attempt.command for attempt in self.attempts if attempt.state == 'connected'), None)
 
     def compose(self) -> ComposeResult:
         yield Static(classes='attempts')
@@ -360,6 +374,64 @@ class SSHApp(TerminalApp):
         logger.info('Opening shell tab {} ({})', pane.id, title)
         shells.add_pane(pane)
         shells.active = pane.id or ''
+
+    def open_shell_context_menu(self, pane: ShellPane, offset: Offset):
+        command = pane.connection_command
+        options = [Option('Copy connection command', id='copy-command', disabled=command is None)]
+        shells: dict[str, Shell] = {'copy-command': DEFAULT_SHELL}
+        for shell, label in [('posix', 'Bash / zsh'), ('powershell', 'PowerShell'), ('cmd', 'cmd.exe')]:
+            if shell != DEFAULT_SHELL:
+                option_id = f'copy-{shell}'
+                shells[option_id] = cast(Shell, shell)
+                options.append(Option(f'Copy connection command ({label})', id=option_id, disabled=command is None))
+
+        def on_choice(choice: str | None):
+            if choice is not None and choice in shells and command is not None:
+                try:
+                    rendered = connection_command(command, shells[choice])
+                except ValueError as exc:
+                    self.notify(str(exc), title='Could not copy connection command', severity='error')
+                    return
+                self.copy_to_clipboard(rendered)
+                self.notify('Connection command copied to clipboard')
+
+        self.push_screen(ContextMenu(offset, options), on_choice)
+
+    async def on_event(self, event: events.Event) -> None:
+        # Consume real tab presses before Textual queues a Click from a release
+        # in the same terminal input batch. Otherwise that Click activates the
+        # tab underneath the menu before the bubbled MouseDown is handled.
+        if isinstance(event, events.MouseDown) and not event.is_forwarded and self._handle_tab_mouse_down(event):
+            self.app_focus = True
+            self.mouse_position = event.screen_offset
+            return
+        await super().on_event(event)
+
+    def on_mouse_down(self, event: events.MouseDown):
+        # Pilot forwards events directly to widgets, bypassing App.on_event.
+        self._handle_tab_mouse_down(event)
+
+    def _handle_tab_mouse_down(self, event: events.MouseDown) -> bool:
+        # Open before Tab handles Click, so right-clicking doesn't activate the tab
+        # or leave its underline animation running beneath the modal menu.
+        if event.button != RIGHT_MOUSE_BUTTON:
+            return False
+        # Terminal drivers leave event.widget unset for MouseDown (unlike Pilot).
+        # Resolve the tab from screen coordinates instead of relying on that field.
+        try:
+            tab, _ = self.get_widget_at(*event.screen_offset)
+        except NoWidget:
+            return False
+        if not isinstance(tab, ContentTab):
+            return False
+        shells = self.query_one('#shells', TabbedContent)
+        if tab.query_ancestor(TabbedContent) is shells:
+            pane = shells.get_pane(tab)
+            if isinstance(pane, ShellPane):
+                event.stop()
+                self.open_shell_context_menu(pane, event.screen_offset)
+                return True
+        return False
 
     # region - EC2
     @work(thread=True, exit_on_error=False)

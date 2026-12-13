@@ -167,7 +167,7 @@ def connect(
         attempts.append(
             Attempt(
                 f"ssh config ({alias})",
-                shlex.join(['ssh', alias]),
+                shlex.join(['ssh', '-l', options.get('user', target.user), alias]),
                 lambda: open_with_config(alias, options, target, confirm_host_key),
             ),
         )
